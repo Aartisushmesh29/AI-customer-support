@@ -1,0 +1,91 @@
+# =============================================================================
+# GitHub Actions CI Pipeline (T6.3, Diagram 01, Diagram 04)
+# Budget: ₹0 (GitHub-hosted free Linux runner, no paid external LLM API calls)
+# =============================================================================
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint, Migrations & Pytest (PostgreSQL + pgvector)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: support_platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d support_platform"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      APP_ENV: test
+      LOG_LEVEL: INFO
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/support_platform
+      REDIS_ENABLED: "false"
+      JWT_SECRET_KEY: ci-only-ephemeral-signing-key-not-for-prod-32c
+      LLM_PROVIDER: mock
+      LLM_FALLBACK_PROVIDER: mock
+      LLM_MODEL: gemini-3.5-flash-lite
+      LLM_LOCAL_MODEL: gemini-3.5-flash-lite
+      LLM_MOCK_MODEL: gemini-3.5-flash-lite
+      EMBEDDING_PROVIDER: mock
+      EMBEDDING_MODEL: gemini-embedding-2
+      EMBEDDING_LOCAL_MODEL: gemini-embedding-2
+      EMBEDDING_MOCK_MODEL: gemini-embedding-2
+      EMBEDDING_DIMENSIONS: "384"
+      PII_REDACTION_ENABLED: "true"
+      TRIAGE_EXECUTION_MODE: sync
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint with Ruff
+        run: ruff check .
+
+      - name: Run Alembic migrations and verify schema parity
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Verify idempotent database seed script
+        run: |
+          python -m infrastructure.db.seed
+          python -m infrastructure.db.seed
+
+      - name: Run pytest unit, integration, and guardrail suite
+        run: pytest
